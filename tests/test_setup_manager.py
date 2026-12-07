@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
+from types import SimpleNamespace
 from typing import Any
 from urllib.error import URLError
 from unittest.mock import MagicMock, patch
@@ -346,3 +349,45 @@ def test_doctor_json_survives_missing_optional_python_capability(
     assert tool_checks["ghidra"]["status"] == "OPTIONAL"
     assert report["rtl_analyzer"]["status"] == "AVAILABLE"
     assert report["local_reasoning"]["status"] == "OPTIONAL"
+
+
+def test_install_asset_sets_posix_execute_bits_before_probing_version(tmp_path: Path) -> None:
+    spec = _spec()
+    asset = spec.assets["linux/x86_64"]
+    events: list[tuple[str, Path, int | None]] = []
+    real_chmod = Path.chmod
+
+    def track_chmod(self: Path, mode: int) -> None:
+        if self.name == asset.executable_name:
+            events.append(("chmod", self, mode))
+        real_chmod(self, mode)
+
+    def probe_after_chmod(
+        executable: str, _spec: manager.ToolSpec
+    ) -> tuple[str | None, str | None]:
+        executable_path = Path(executable)
+        if os.name != "nt":
+            assert executable_path.stat().st_mode & stat.S_IXUSR
+        events.append(("probe", executable_path, None))
+        return asset.version, None
+
+    posix_os = SimpleNamespace(name="posix", replace=os.replace, fdopen=os.fdopen)
+    with (
+        patch("vigil_fuse.setup.manager.os", posix_os),
+        patch.object(Path, "chmod", new=track_chmod),
+        patch(
+            "vigil_fuse.setup.manager.download_verified",
+            side_effect=lambda _asset, path: path.write_bytes(b"binary"),
+        ),
+        patch(
+            "vigil_fuse.setup.manager.extract_binary",
+            side_effect=lambda _a, _src, dst: dst.write_bytes(b"bin"),
+        ),
+        patch("vigil_fuse.setup.manager._probe_version", side_effect=probe_after_chmod),
+    ):
+        installed = manager.install_asset(tmp_path, asset, spec)
+
+    assert installed == tmp_path / "syft"
+    assert [name for name, _, _ in events] == ["chmod", "probe"]
+    assert events[0][1] == events[1][1]
+    assert events[0][2] == 0o755
