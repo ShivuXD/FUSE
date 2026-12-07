@@ -17,3 +17,7 @@ updates:
       time: "10:30"
       timezone: Asia/Kolkata
     open-pull-requests-limit: 5
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
